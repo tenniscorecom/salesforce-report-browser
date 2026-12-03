@@ -6,7 +6,7 @@
     同じ組織の 2 件 → ブラウザは 1 つ・ログインは 1 回
     違う組織       → 別々に開く
     取得で例外     → そのブラウザを閉じ、次の同組織の行で開き直してログインし直す
-    ログインで例外 → 同上
+    ログインで例外 → BrowserLoginAbortedError で取得全体を止める
     with を抜けた  → 開いたブラウザが全部 __exit__(None, None, None) で閉じられる
 """
 
@@ -18,8 +18,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from comken.exceptions import ComkenError
 
-from browser_report.fetch import BrowserFetcher
+from browser_report.fetch import BrowserFetcher, BrowserLoginAbortedError
 
 # 取得に使う CSV（中身は結果の確認にしか使わないので、適当な値にしてある）
 CSV_BYTES = b"col,amt\nv,1\n"
@@ -190,23 +191,31 @@ class TestBrowserFetcherDiscardsBrokenBrowser:
         assert site.browsers[1].login_count == 1
         assert table.columns == ["col", "amt"]
 
-    def test_login_failure_closes_browser_and_reopens_for_next_entry(self):
+    def test_login_failure_aborts_run_with_cause_and_closes_browser(self):
+        """ログインに失敗したら BrowserLoginAbortedError で取得全体を止める。"""
         site = FakeSiteClass()
         site.fail_login_at = 1
         entry = FakeEntry(key="9001", url=URL_A)
 
         with _patch_site_for({ORG_A: site}):
             with BrowserFetcher() as fetch:
-                with pytest.raises(RuntimeError, match="ログインに失敗しました"):
+                with pytest.raises(BrowserLoginAbortedError) as excinfo:
                     fetch(entry)
-                # ログインに失敗したブラウザも閉じられている
+                # ログインに失敗したブラウザも閉じられている（1 回だけ）
                 assert site.browsers[0].exit_args == [(None, None, None)]
-                # 次の同組織の行では新しいブラウザを開いてログインし直す
-                fetch(entry)
+                # 取得には入っていない
+                assert site.export_calls == 0
 
-        assert len(site.browsers) == 2
+        # ブラウザは 1 つだけ（ログインし直して開き直していない）
+        assert len(site.browsers) == 1
         assert site.browsers[0].login_count == 1
-        assert site.browsers[1].login_count == 1
+        # 元の例外は __cause__ に残る
+        cause = excinfo.value.__cause__
+        assert isinstance(cause, RuntimeError)
+        assert "ログインに失敗しました" in str(cause)
+        # メッセージにも原因と対処が入っている
+        assert "ログインに失敗しました" in str(excinfo.value)
+        assert "実行.bat" in str(excinfo.value)
 
     def test_close_failure_does_not_hide_original_error(self, caplog):
         """閉じる途中で例外が出ても、元の失敗はそのまま上がる（隠さない）。"""
@@ -256,3 +265,13 @@ class TestBrowserFetcherClosesBrowsers:
                     raise RuntimeError("本体側で失敗")
 
         assert site.browsers[0].exit_args == [(None, None, None)]
+
+
+class TestBrowserLoginAbortedError:
+    """取得全体を止めるための専用例外。"""
+
+    def test_is_not_a_comken_error(self):
+        """ComkenError を継承していない（本体に捕まって次のレポートへ続かない）。"""
+        assert not issubclass(BrowserLoginAbortedError, ComkenError)
+        # 本体は「ComkenError でも OSError でもない例外」を履歴に書いて上げる
+        assert issubclass(BrowserLoginAbortedError, Exception)

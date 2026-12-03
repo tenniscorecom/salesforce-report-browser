@@ -15,10 +15,15 @@ r"""browser_report/fetch.py — ブラウザ経由でレポートを 1 件取得
 クラス）ごとにブラウザを 1 つだけ開き、開いた直後に ``login_with_credentials()``
 を 1 回だけ実行する。同じ組織の 2 件目以降はログイン済みのブラウザをそのまま使う。
 
-**失敗したブラウザは使い回さない。** ログインや取得で例外が出たら、そのブラウザを
-閉じて使い回しの入れ物から外し、例外はそのまま呼び出し側へ上げる。次の同組織の
+**失敗したブラウザは使い回さない。** 取得で例外が出たら、そのブラウザを閉じて
+使い回しの入れ物から外し、例外はそのまま呼び出し側へ上げる。次の同組織の
 行では新しいブラウザを開き直してログインし直す（壊れた状態のブラウザを次の
 レポートへ引き継がないため）。
+
+**ログインに失敗したら取得を止める。** ``login_with_credentials()`` が例外を
+出したら ``BrowserLoginAbortedError`` を送出して、実行全体を止める。ComkenError
+を継承した例外だと本体に捕まえられ、レポートごとに MFA の承認待ち（10 分）
+をやり直すことになるため。
 
 **閉じるときは ``__exit__(None, None, None)`` を呼ぶ。** 例外情報を渡すと、正常終了
 でも comken 側がエラー時のスクリーンショットを撮るため。
@@ -61,6 +66,15 @@ class ReportEntry(Protocol):
     url: str
 
 
+class BrowserLoginAbortedError(Exception):
+    """ログインに失敗して、取得全体を止めたことを知らせる例外。
+
+    **``ComkenError`` を継承しない。** 継承すると本体の ``download_scheduled()``
+    が ``except (ComkenError, OSError)`` で捕まえて次のレポートへ続けてしまい、
+    レポートごとに MFA の承認待ち（10 分）をやり直すことになるため。
+    """
+
+
 class BrowserFetcher:
     """ブラウザで 1 件取得する呼び出し可能オブジェクト。
 
@@ -100,8 +114,9 @@ class BrowserFetcher:
         """``entry`` をブラウザで取得して、本体と同じ ``Table`` を返す。
 
         Raises:
-            Exception: ログイン・取得で出た例外をそのまま上げる（ブラウザを閉じる
-                処理で元の失敗を隠さない）。
+            BrowserLoginAbortedError: ログインに失敗したとき。取得全体を止める。
+            Exception: 取得で出た例外をそのまま上げる（ブラウザを閉じる処理で
+                元の失敗を隠さない）。
         """
         site_class = self._site_class(entry.url)
         browser = self._sessions.get(site_class)
@@ -130,9 +145,13 @@ class BrowserFetcher:
 
         ``__enter__()`` が失敗した場合は何も開いていないので、dict にも入れず
         閉じもしない（``__exit__`` も未呼び出し）。``__enter__()`` が成功した時点で
-        dict に登録する。``login_with_credentials()`` が例外を出しても「失敗したら
-        閉じて入れ物から外す」範囲に入るので、後続のレポートで「壊れたブラウザ」を
-        再利用しない。
+        dict に登録する。
+
+        **ログインに失敗したら取得全体を止める。** ``login_with_credentials()``
+        が例外を出したら、ブラウザを閉じて ``BrowserLoginAbortedError`` を
+        送出する（元の例外は ``__cause__`` に残る）。ComkenError を継承した例外
+        だと本体に捕まえられ、次のレポートでブラウザを開き直して MFA の承認
+        待ち（10 分）をまた待つことになるため。
         """
         # ``__enter__()`` を直接呼ぶのは、ブラウザを ``self._sessions`` に乗せて
         # ``__exit__`` まで保持するため。``with`` 節の中だとスコープを抜けてしまう
@@ -142,12 +161,17 @@ class BrowserFetcher:
         try:
             # ID/パスワードは DPAPI から自動入力、MFA の承認はスマホで待つ
             # （無人で承認されなければ LoginFailedError、認証情報が無ければ
-            # CredentialNotFoundError。いずれも ComkenError 系なので本体の
-            # 既存処理で次のレポートへ続行される）
+            # CredentialNotFoundError。どちらも ComkenError 系だが、この場で
+            # 取得全体を止めるため、そのまま上げない）
             browser.login_with_credentials()
-        except Exception:
+        except Exception as exc:
+            # ログインに失敗したブラウザは閉じ、取り直しはしない
             self._discard_browser(site_class)
-            raise
+            raise BrowserLoginAbortedError(
+                "Salesforce にログインできなかったため、取得を止めました"
+                "（MFA が承認されなかった・認証情報が無いなど）。"
+                f"原因: {exc}。もう一度 実行.bat を実行してください。"
+            ) from exc
         return browser
 
     def _export_to_table(self, browser: SalesforceReportBrowser, entry: ReportEntry) -> Table:
