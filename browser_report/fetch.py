@@ -9,7 +9,7 @@ r"""browser_report/fetch.py — ブラウザ経由でレポートを 1 件取得
     from browser_report.fetch import BrowserFetcher
 
     with BrowserFetcher() as fetch:
-        table = fetch(entry)          # 1 件取る。戻り値は本体の Table
+        frame = fetch(entry)          # 1 件取る。戻り値は DataFrame
 
 **組織ごとにブラウザを使い回す。** ``site_for()`` が URL から引く組織（サイト
 クラス）ごとにブラウザを 1 つだけ開き、開いた直後に ``login_with_credentials()``
@@ -40,7 +40,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, Protocol
 
-from comken.core.table import Table
+import pandas as pd
 from comken.toolbox.csv import CSV
 
 if TYPE_CHECKING:
@@ -110,8 +110,8 @@ class BrowserFetcher:
         """
         self._close_browsers()
 
-    def __call__(self, entry: ReportEntry) -> Table:
-        """``entry`` をブラウザで取得して、本体と同じ ``Table`` を返す。
+    def __call__(self, entry: ReportEntry) -> pd.DataFrame:
+        """``entry`` をブラウザで取得して、本体と同じ DataFrame を返す。
 
         Raises:
             BrowserLoginAbortedError: ログインに失敗したとき。取得全体を止める。
@@ -174,12 +174,18 @@ class BrowserFetcher:
             ) from exc
         return browser
 
-    def _export_to_table(self, browser: SalesforceReportBrowser, entry: ReportEntry) -> Table:
-        """ブラウザにエクスポートさせ、その CSV を ``Table`` にして返す。"""
+    def _export_to_table(
+        self, browser: SalesforceReportBrowser, entry: ReportEntry
+    ) -> pd.DataFrame:
+        """ブラウザにエクスポートさせ、その CSV を DataFrame にして返す。
+
+        値は全部文字列で読む。本体はこの表をそのままファイルに保存するので、型を推測させると
+        先頭のゼロや長い番号が数値に変わり、エクスポートした中身と違うファイルになるため。
+        """
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir) / f"{entry.key}.csv"
             dict(browser.export_reports({entry.url: tmp_path}))
-            with CSV(tmp_path, read_only=True) as source:
+            with CSV(tmp_path, read_only=True, dtype=str) as source:
                 return source.read()
 
     def _discard_browser(self, site_class: type[SalesforceReportBrowser]) -> None:

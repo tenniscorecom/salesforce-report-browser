@@ -130,10 +130,10 @@ class TestBrowserFetcherReusesOneBrowserPerOrg:
         assert browser.login_count == 1
         # エクスポートはレポートごとに毎回
         assert browser.export_count == 2
-        # 返り値は CSV を読んだ Table
-        assert table_a.columns == ["col", "amt"]
-        assert list(table_a) == [{"col": "v", "amt": "1"}]
-        assert list(table_b) == [{"col": "v", "amt": "1"}]
+        # 返り値は CSV を読んだ DataFrame。数字も文字列のまま
+        assert list(table_a.columns) == ["col", "amt"]
+        assert table_a.to_dict("records") == [{"col": "v", "amt": "1"}]
+        assert table_b.to_dict("records") == [{"col": "v", "amt": "1"}]
 
     def test_different_orgs_open_separate_browsers(self):
         site_a = FakeSiteClass()
@@ -189,7 +189,7 @@ class TestBrowserFetcherDiscardsBrokenBrowser:
         assert len(site.browsers) == 2
         assert site.browsers[0].login_count == 1
         assert site.browsers[1].login_count == 1
-        assert table.columns == ["col", "amt"]
+        assert list(table.columns) == ["col", "amt"]
 
     def test_login_failure_aborts_run_with_cause_and_closes_browser(self):
         """ログインに失敗したら BrowserLoginAbortedError で取得全体を止める。"""
