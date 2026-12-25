@@ -44,7 +44,6 @@ SOQL で取り、管理表（レポート管理表.xlsx）に従って保存・�
 ## 開発
 
 ```bat
-python -m pytest -q           :: テスト（ブラウザ・Salesforce には接続しない）
 python -m ruff check .        :: リント
 python -m ruff format --check .  :: 書式
 ```
